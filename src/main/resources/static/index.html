@@ -10,6 +10,14 @@
 <body>
 <header><small>INVENTORY MANAGEMENT</small><h1>Car Shop</h1><p class="muted">Manage cars, manufacturers, features, and dealerships.</p></header>
 <div id="notice" role="status" aria-live="polite" hidden></div>
+<section aria-label="Catalog access">
+<form id="accessForm">
+<label>Username<input id="username" required autocomplete="username"></label>
+<label>Password<input id="password" type="password" required autocomplete="current-password"></label>
+<div class="actions full"><button>Sign in to edit</button></div>
+</form>
+<div id="signedIn" hidden><div class="actions"><span id="profileName"></span><button id="signOut" type="button" class="secondary">Sign out</button></div></div>
+</section>
 <section><h2>1. Set up your catalog</h2><p class="muted">Create a manufacturer, a dealership, and at least one feature before adding a car. Select a type to manage its records.</p>
 <form id="referenceForm"><label>Type<select id="referenceType"><option value="manufacturers">Manufacturer</option><option value="features">Feature</option><option value="dealerships">Dealership</option></select></label>
 <label>Name<input id="referenceName" required maxlength="80"></label><label>Description<input id="referenceDescription" maxlength="500"></label>
@@ -17,7 +25,7 @@
 <div class="actions full"><button id="saveReference">Add record</button><button class="secondary" type="button" id="cancelReference">Cancel edit</button></div></form>
 <ul id="references"></ul><div class="actions"><button type="button" class="secondary" id="refPrevious">Previous</button><span id="refPage"></span><button type="button" class="secondary" id="refNext">Next</button></div></section>
 <section><h2 id="carHeading">2. Add a car</h2>
-<form id="carForm" enctype="multipart/form-data">
+<form id="carForm">
 <label>Model<input name="model" required maxlength="100" placeholder="Camry"></label>
 <label>VIN<input name="vin" required pattern="[A-HJ-NPR-Za-hj-npr-z0-9]{17}" minlength="17" maxlength="17" placeholder="1HGCM82633A004352"></label>
 <label>Model year<input name="modelYear" type="number" required min="1886" max="2100" value="2024"></label>
@@ -32,15 +40,51 @@
 <label>Minimum price<input name="minPrice" type="number" min="0" step="0.01"></label><label>Maximum price<input name="maxPrice" type="number" min="0" step="0.01"></label>
 <div class="actions full"><button>Apply filters</button><button type="button" class="secondary" id="resetFilters">Reset</button></div></form>
 <p id="count" class="muted"></p><div class="cards" id="cars"></div><p class="actions"><button id="previous" class="secondary">Previous</button><span id="pageLabel"></span><button id="next" class="secondary">Next</button></p></section>
-<footer><small>Spring Boot ? Spring Data JPA ? H2 ? <a href="/h2-console">Local database console</a></small></footer>
+<footer><small><a href="/swagger-ui.html">API documentation</a></small></footer>
 <script>
 const $=id=>document.getElementById(id);
 let page=0,refPage=0,editingCar=null,editingReference=null;
 const form=$('carForm');
+let authorization;
 function notice(message){$('notice').textContent=message;$('notice').hidden=false;}
-async function api(path,options={}){const response=await fetch('/api/'+path,options);if(!response.ok){let error;try{error=await response.json();}catch{error={message:response.statusText};}throw new Error([error.message,...Object.entries(error.errors||{}).map(([k,v])=>k+': '+v)].join('\n'));}return response.status===204?null:response.json();}
+async function api(path, options = {}) {
+    const headers = new Headers(options.headers);
+    if (path === 'profile' || (options.method && options.method !== 'GET')) {
+        if (!authorization) throw new Error('Sign in to edit the catalog.');
+        headers.set('Authorization', authorization);
+    }
+    const response = await fetch('/api/' + path, {...options, headers, credentials: 'omit'});
+    if (!response.ok) {
+        const error = await response.json().catch(() => ({message: response.statusText}));
+        const fields = Object.entries(error.errors || {}).map(([field, message]) => field + ': ' + message);
+        throw new Error([error.message, ...fields].join('\n'));
+    }
+    return response.status === 204 ? null : response.json();
+}
 function json(method,value){return {method,headers:{'Content-Type':'application/json'},body:JSON.stringify(value)};}
 function run(action){return async event=>{if(event)event.preventDefault();try{await action();}catch(error){notice(error.message);}};}
+$('accessForm').onsubmit = run(async () => {
+    const credentials = new TextEncoder().encode($('username').value + ':' + $('password').value);
+    authorization = 'Basic ' + btoa(Array.from(credentials, byte => String.fromCharCode(byte)).join(''));
+    try {
+        const profile = await api('profile');
+        $('profileName').textContent = 'Signed in as ' + profile.username;
+        $('accessForm').hidden = true;
+        $('signedIn').hidden = false;
+        $('notice').hidden = true;
+    } catch (error) {
+        authorization = undefined;
+        throw error;
+    } finally {
+        $('password').value = '';
+    }
+});
+$('signOut').onclick = () => {
+    authorization = undefined;
+    $('signedIn').hidden = true;
+    $('accessForm').hidden = false;
+    notice('Signed out.');
+};
 function button(label,action){const el=document.createElement('button');el.type='button';el.className='secondary';el.textContent=label;el.onclick=run(action);return el;}
 async function allRecords(type){let result=[],p=0,data;do{data=await api(type+'?size=100&page='+p+'&sort=name,asc');result.push(...data.content);p++;}while(p<data.totalPages);return result;}
 async function refreshOptions(){for(const [type,field] of [['manufacturers','manufacturerId'],['dealerships','dealershipId'],['features','featureIds']]){const select=form.elements[field],selected=Array.from(select.selectedOptions).map(o=>o.value);select.replaceChildren();for(const item of await allRecords(type)){const option=new Option(item.name,item.id);option.selected=selected.includes(String(item.id));select.add(option);}}}
@@ -52,8 +96,50 @@ $('referenceForm').onsubmit=run(async()=>{const type=$('referenceType').value,va
 $('refPrevious').onclick=run(async()=>{refPage--;await loadReferences();});$('refNext').onclick=run(async()=>{refPage++;await loadReferences();});
 function cancelCar(){editingCar=null;form.reset();$('carHeading').textContent='2. Add a car';$('saveCar').textContent='Add car';}
 $('cancelCar').onclick=cancelCar;
-form.onsubmit=run(async()=>{const data=new FormData(form);if(editingCar){const value=Object.fromEntries(data);delete value.photo;value.featureIds=data.getAll('featureIds').map(Number);for(const name of ['manufacturerId','dealershipId','modelYear','price'])value[name]=Number(value[name]);await api('cars/'+editingCar,json('PUT',value));const photo=form.elements.photo.files[0];if(photo){const upload=new FormData();upload.append('photo',photo);try{await api('cars/'+editingCar+'/photo',{method:'PUT',body:upload});}catch(error){await loadCars();throw new Error('Car details saved; photo failed: '+error.message);}}}else{await api('cars',{method:'POST',body:data});}cancelCar();page=0;await loadCars();notice('Car saved.');});
-async function loadCars(){const query=new URLSearchParams();for(const [key,value] of new FormData($('filterForm')))if(value)query.set(key,value);query.set('page',page);query.set('size',6);const data=await api('cars?'+query);$('cars').replaceChildren();$('count').textContent=data.totalElements+' cars found';for(const car of data.content){const card=document.createElement('article');card.className='card';if(car.photoPath){const img=document.createElement('img');img.src='/api/cars/'+car.id+'/photo';img.alt=car.manufacturer.name+' '+car.model;card.append(img);}const title=document.createElement('h3');title.textContent=car.manufacturer.name+' '+car.model;const info=document.createElement('p');info.textContent=car.modelYear+' ? '+new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(car.price);const detail=document.createElement('p');detail.className='muted';detail.textContent=car.dealership.name+' ? '+car.features.map(f=>f.name).join(', ');const vin=document.createElement('small');vin.textContent='VIN: '+car.vin;const actions=document.createElement('p');actions.className='actions';actions.append(button('Edit',async()=>{editingCar=car.id;for(const field of ['model','vin','modelYear','price','description'])form.elements[field].value=car[field]||'';form.elements.manufacturerId.value=car.manufacturer.id;form.elements.dealershipId.value=car.dealership.id;for(const option of form.elements.featureIds.options)option.selected=car.features.some(f=>String(f.id)===option.value);form.elements.photo.value='';$('carHeading').textContent='Edit car #'+car.id;$('saveCar').textContent='Save changes';$('carHeading').scrollIntoView({behavior:'smooth'});}),button('Delete',async()=>{if(!confirm('Delete '+car.model+'?'))return;await api('cars/'+car.id,{method:'DELETE'});page=0;await loadCars();notice('Car deleted.');}));card.append(title,info,detail,vin,actions);$('cars').append(card);}$('pageLabel').textContent=`Page ${page+1} of ${Math.max(1,data.totalPages)}`;$('previous').disabled=page===0;$('next').disabled=page+1>=data.totalPages;}
+function readPhoto(file) {
+    if (file.size > 5 * 1024 * 1024) throw new Error('Photo must be at most 5 MB.');
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({contentType: file.type, data: reader.result.split(',')[1]});
+        reader.onerror = () => reject(new Error('Could not read photo.'));
+        reader.readAsDataURL(file);
+    });
+}
+form.onsubmit = run(async () => {
+    const data = new FormData(form);
+    const value = Object.fromEntries(data);
+    delete value.photo;
+    value.featureIds = data.getAll('featureIds').map(Number);
+    for (const name of ['manufacturerId', 'dealershipId', 'modelYear', 'price']) value[name] = Number(value[name]);
+    const file = form.elements.photo.files[0];
+    const photo = file ? await readPhoto(file) : undefined;
+    if (editingCar) {
+        await api('cars/' + editingCar, json('PUT', value));
+        if (photo) {
+            try {
+                await api('cars/' + editingCar + '/photo', json('PUT', photo));
+            } catch (error) {
+                await loadCars();
+                throw new Error('Car details saved. Photo failed. ' + error.message);
+            }
+        }
+    } else {
+        await api('cars', json('POST', {...value, photo}));
+    }
+    cancelCar();
+    page = 0;
+    await loadCars();
+    notice('Car saved.');
+});
+async function showPhoto(image, id) {
+    try {
+        const photo = await api('cars/' + id + '/photo');
+        image.src = `data:${photo.contentType};base64,${photo.data}`;
+    } catch {
+        image.remove();
+    }
+}
+async function loadCars(){const query=new URLSearchParams();for(const [key,value] of new FormData($('filterForm')))if(value)query.set(key,value);query.set('page',page);query.set('size',6);const data=await api('cars?'+query);$('cars').replaceChildren();$('count').textContent=data.totalElements+' cars found';for(const car of data.content){const card=document.createElement('article');card.className='card';if(car.photoPath){const img=document.createElement('img');img.alt=car.manufacturer.name+' '+car.model;card.append(img);showPhoto(img,car.id);}const title=document.createElement('h3');title.textContent=car.manufacturer.name+' '+car.model;const info=document.createElement('p');info.textContent=car.modelYear+' ? '+new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(car.price);const detail=document.createElement('p');detail.className='muted';detail.textContent=car.dealership.name+' ? '+car.features.map(f=>f.name).join(', ');const vin=document.createElement('small');vin.textContent='VIN: '+car.vin;const actions=document.createElement('p');actions.className='actions';actions.append(button('Edit',async()=>{editingCar=car.id;for(const field of ['model','vin','modelYear','price','description'])form.elements[field].value=car[field]||'';form.elements.manufacturerId.value=car.manufacturer.id;form.elements.dealershipId.value=car.dealership.id;for(const option of form.elements.featureIds.options)option.selected=car.features.some(f=>String(f.id)===option.value);form.elements.photo.value='';$('carHeading').textContent='Edit car #'+car.id;$('saveCar').textContent='Save changes';$('carHeading').scrollIntoView({behavior:'smooth'});}),button('Delete',async()=>{if(!confirm('Delete '+car.model+'?'))return;await api('cars/'+car.id,{method:'DELETE'});page=0;await loadCars();notice('Car deleted.');}));card.append(title,info,detail,vin,actions);$('cars').append(card);}$('pageLabel').textContent=`Page ${page+1} of ${Math.max(1,data.totalPages)}`;$('previous').disabled=page===0;$('next').disabled=page+1>=data.totalPages;}
 $('filterForm').onsubmit=run(async()=>{page=0;await loadCars();});$('resetFilters').onclick=run(async()=>{$('filterForm').reset();page=0;await loadCars();});$('previous').onclick=run(async()=>{page--;await loadCars();});$('next').onclick=run(async()=>{page++;await loadCars();});
 run(async()=>{await refreshOptions();await loadReferences();await loadCars();})();
 </script>

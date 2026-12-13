@@ -7,8 +7,6 @@ import com.example.carshop.exception.ApiException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.data.domain.*;
-import org.springframework.core.io.Resource;
-import org.springframework.web.multipart.MultipartFile;
 import java.math.BigDecimal;
 import java.util.*;
 @Service
@@ -29,9 +27,9 @@ public class CarService {
     }
     public CarResponse get(Long id) { return Responses.of(require(id)); }
     @Transactional
-    public CarResponse create(CarRequest request, MultipartFile photo) {
+    public CarResponse create(CarRequest request, PhotoPayload photo) {
         Car car = new Car(); apply(car, request);
-        if (photo != null && !photo.isEmpty()) car.setPhotoPath(photos.store(photo));
+        if (photo != null) car.setPhotoPath(photos.store(photo));
         return Responses.of(cars.saveAndFlush(car));
     }
     @Transactional
@@ -40,14 +38,14 @@ public class CarService {
         return Responses.of(cars.saveAndFlush(car));
     }
     @Transactional
-    public CarResponse updatePhoto(Long id, MultipartFile photo) {
+    public CarResponse updatePhoto(Long id, PhotoPayload photo) {
         Car car = require(id);
         String old = car.getPhotoPath();
         car.setPhotoPath(photos.store(photo));
         cars.saveAndFlush(car); photos.deleteAfterCommit(old);
         return Responses.of(car);
     }
-    public Resource photo(Long id) { return photos.load(require(id).getPhotoPath()); }
+    public PhotoPayload photo(Long id) { return photos.load(require(id).getPhotoPath()); }
     @Transactional
     public void delete(Long id) {
         Car car = require(id); String old = car.getPhotoPath();

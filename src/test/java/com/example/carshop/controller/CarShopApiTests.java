@@ -2,6 +2,7 @@ package com.example.carshop.controller;
 
 import com.example.carshop.repository.*;
 import com.example.carshop.dto.CarRequest;
+import com.example.carshop.dto.PhotoPayload;
 import com.example.carshop.entity.*;
 import com.example.carshop.service.CarService;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -20,10 +21,12 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.context.*;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import java.nio.file.*;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.awt.image.BufferedImage;
 import javax.imageio.ImageIO;
 import com.jayway.jsonpath.JsonPath;
@@ -32,12 +35,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(properties = {
+    "app.bootstrap.username=test-editor",
+    "app.bootstrap.password=test-password",
     "spring.jpa.properties.hibernate.generate_statistics=true",
     "spring.jpa.properties.hibernate.query.fail_on_pagination_over_collection_fetch=true"
 })
 @AutoConfigureMockMvc
 @TestConstructor(autowireMode=TestConstructor.AutowireMode.ALL)
 class CarShopApiTests {
+    private static final String AUTH = basic("test-editor:test-password");
     static final Path UPLOADS;
     static { try { UPLOADS = Files.createTempDirectory("carshop-test-"); } catch(IOException e) { throw new ExceptionInInitializerError(e); } }
     @DynamicPropertySource
@@ -72,38 +78,102 @@ class CarShopApiTests {
         dealership = create("dealerships", "{\"name\":\"Tbilisi Cars\",\"email\":\"sales@example.com\"}");
     }
     long create(String path, String json) throws Exception {
-        String response=mvc.perform(post("/api/"+path).contentType(MediaType.APPLICATION_JSON).content(json))
+        String response=mvc.perform(post("/api/"+path).header(HttpHeaders.AUTHORIZATION, AUTH)
+            .contentType(MediaType.APPLICATION_JSON).content(json))
             .andExpect(status().isCreated()).andExpect(header().exists("Location")).andReturn().getResponse().getContentAsString();
         return ((Number)JsonPath.read(response,"$.id")).longValue();
     }
     String createCar(String vin, byte[] photo) throws Exception {
-        var request=multipart("/api/cars").param("model","Camry").param("vin",vin)
-            .param("modelYear","2024").param("price","24000.00")
-            .param("manufacturerId",""+manufacturer).param("dealershipId",""+dealership).param("featureIds",""+feature);
-        if(photo!=null) request.file(new MockMultipartFile("photo","car.png","image/png",photo));
-        return mvc.perform(request).andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String json = payload("Camry", vin, 24000);
+        if (photo != null) json = withPhoto(json, "image/png", photo);
+        return mvc.perform(post("/api/cars").header(HttpHeaders.AUTHORIZATION, AUTH)
+                .contentType(MediaType.APPLICATION_JSON).content(json))
+            .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+    }
+    private static String basic(String credentials) {
+        return "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
+    }
+    private static String photoJson(String contentType, byte[] data) {
+        return "{\"contentType\":\"" + contentType + "\",\"data\":\"" + Base64.getEncoder().encodeToString(data) + "\"}";
+    }
+    private static String withPhoto(String car, String contentType, byte[] data) {
+        return car.substring(0, car.length() - 1) + ",\"photo\":" + photoJson(contentType, data) + "}";
     }
     String payload(String model) {
-        return "{\"model\":\""+model+"\",\"vin\":\"1HGCM82633A004352\",\"modelYear\":2025,\"price\":22000,\"manufacturerId\":"
+        return payload(model, "1HGCM82633A004352", 22000);
+    }
+    private String payload(String model, String vin, int price) {
+        return "{\"model\":\""+model+"\",\"vin\":\""+vin+"\",\"modelYear\":2025,\"price\":"+price+",\"manufacturerId\":"
             +manufacturer+",\"dealershipId\":"+dealership+",\"featureIds\":["+feature+"]}";
     }
     byte[] png() throws Exception {
         var bytes=new ByteArrayOutputStream(); ImageIO.write(new BufferedImage(2,2,BufferedImage.TYPE_INT_RGB),"png",bytes); return bytes.toByteArray();
     }
+
+    @Test void catalogReadsArePublicAndWritesRequireDatabaseCredentials() throws Exception {
+        for (String resource : List.of("cars", "manufacturers", "dealerships", "features")) {
+            mvc.perform(get("/api/" + resource)).andExpect(status().isOk());
+            for (HttpMethod method : List.of(HttpMethod.POST, HttpMethod.PUT, HttpMethod.DELETE)) {
+                String path = "/api/" + resource + (method == HttpMethod.POST ? "" : "/1");
+                mvc.perform(request(method, path)).andExpect(status().isUnauthorized())
+                    .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                    .andExpect(header().exists(HttpHeaders.WWW_AUTHENTICATE))
+                    .andExpect(jsonPath("$.status").value(401));
+            }
+        }
+
+        String hash = jdbc.queryForObject("select password_hash from shop_users where username = 'test-editor'", String.class);
+        assertTrue(hash.startsWith("$2"));
+        mvc.perform(get("/api/profile").header(HttpHeaders.AUTHORIZATION, basic("test-editor:incorrect")))
+            .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.message").value("Valid credentials are required"));
+        var profile = mvc.perform(get("/api/profile").header(HttpHeaders.AUTHORIZATION, AUTH))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.username").value("test-editor"))
+            .andExpect(jsonPath("$.authorities[0]").value("ROLE_USER"))
+            .andExpect(jsonPath("$.password").doesNotExist()).andReturn();
+        assertNull(profile.getRequest().getSession(false));
+        mvc.perform(get("/api/profile")).andExpect(status().isUnauthorized());
+    }
+
+    @Test void swaggerIsPublicAndDocumentsBasicAuthAndJson() throws Exception {
+        mvc.perform(get("/swagger-ui.html")).andExpect(status().is3xxRedirection());
+        mvc.perform(get("/swagger-ui/index.html")).andExpect(status().isOk());
+        mvc.perform(get("/v3/api-docs/swagger-config")).andExpect(status().isOk());
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.components.securitySchemes.basicAuth.scheme").value("basic"))
+            .andExpect(jsonPath("$.paths['/api/profile'].get.security[0].basicAuth").isArray())
+            .andExpect(jsonPath("$.paths['/api/cars'].get.security").doesNotExist())
+            .andExpect(jsonPath("$.paths['/api/cars'].post.security[0].basicAuth").isArray())
+            .andExpect(jsonPath("$.paths['/api/cars'].post.requestBody.content['application/json']").exists())
+            .andExpect(jsonPath("$.paths['/api/cars'].post.responses['201']").exists());
+    }
+
+    @Test void invalidHttpRequestsReturnStructuredJsonErrors() throws Exception {
+        mvc.perform(post("/api/cars").header(HttpHeaders.AUTHORIZATION, AUTH)
+                .contentType(MediaType.TEXT_PLAIN).content("not json"))
+            .andExpect(status().isUnsupportedMediaType()).andExpect(jsonPath("$.status").value(415));
+        mvc.perform(post("/api/cars").header(HttpHeaders.AUTHORIZATION, AUTH)
+                .contentType(MediaType.APPLICATION_JSON).content("{"))
+            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400));
+        mvc.perform(get("/api/cars/invalid-id"))
+            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400));
+    }
+
     @Test void fullCrudAndRelationships() throws Exception {
         String body=createCar("1HGCM82633A004352",null);
         Number id=JsonPath.read(body,"$.id");
         mvc.perform(get("/api/cars/"+id)).andExpect(status().isOk())
             .andExpect(jsonPath("$.manufacturer.name").value("Toyota"))
             .andExpect(jsonPath("$.features[0].name").value("Heated seats"));
-        mvc.perform(put("/api/cars/"+id).contentType(MediaType.APPLICATION_JSON).content(payload("Corolla")))
+        mvc.perform(put("/api/cars/"+id).header(HttpHeaders.AUTHORIZATION, AUTH)
+                .contentType(MediaType.APPLICATION_JSON).content(payload("Corolla")))
             .andExpect(status().isOk()).andExpect(jsonPath("$.model").value("Corolla"));
         for(String path:new String[]{"manufacturers/"+manufacturer,"features/"+feature,"dealerships/"+dealership})
-            mvc.perform(delete("/api/"+path)).andExpect(status().isConflict());
-        mvc.perform(delete("/api/cars/"+id)).andExpect(status().isNoContent());
-        mvc.perform(get("/api/cars/"+id)).andExpect(status().isNotFound());
+            mvc.perform(delete("/api/"+path).header(HttpHeaders.AUTHORIZATION, AUTH)).andExpect(status().isConflict());
+        mvc.perform(delete("/api/cars/"+id).header(HttpHeaders.AUTHORIZATION, AUTH)).andExpect(status().isNoContent());
+        mvc.perform(get("/api/cars/"+id)).andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.status").value(404)).andExpect(jsonPath("$.message").value("Car not found"));
         for(String path:new String[]{"manufacturers/"+manufacturer,"features/"+feature,"dealerships/"+dealership})
-            mvc.perform(delete("/api/"+path)).andExpect(status().isNoContent());
+            mvc.perform(delete("/api/"+path).header(HttpHeaders.AUTHORIZATION, AUTH)).andExpect(status().isNoContent());
     }
     @Test void filtersPaginationAndSort() throws Exception {
         createCar("1HGCM82633A004352",null); createCar("1HGCM82633A004353",null);
@@ -117,17 +187,21 @@ class CarShopApiTests {
         mvc.perform(get("/api/cars").param("minPrice","500").param("maxPrice","100")).andExpect(status().isBadRequest());
     }
     @Test void validationDuplicateAndMissingRelationships() throws Exception {
-        mvc.perform(post("/api/dealerships").contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"A\",\"email\":\"bad\"}"))
-            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errors.email").exists());
-        mvc.perform(post("/api/features").contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"heated seats\"}"))
+        mvc.perform(post("/api/dealerships").header(HttpHeaders.AUTHORIZATION, AUTH)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"A\",\"email\":\"bad\"}"))
+            .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400))
+            .andExpect(jsonPath("$.errors.email").exists());
+        mvc.perform(post("/api/features").header(HttpHeaders.AUTHORIZATION, AUTH)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"heated seats\"}"))
             .andExpect(status().isConflict());
-        mvc.perform(multipart("/api/cars").param("model"," ").param("price","-1"))
+        mvc.perform(post("/api/cars").header(HttpHeaders.AUTHORIZATION, AUTH)
+                .contentType(MediaType.APPLICATION_JSON).content("{\"model\":\" \",\"price\":-1}"))
             .andExpect(status().isBadRequest()).andExpect(jsonPath("$.errors.model").exists());
         createCar("1HGCM82633A004352",null);
-        mvc.perform(multipart("/api/cars").param("model","X").param("vin","1HGCM82633A004352")
-            .param("modelYear","2024").param("price","100").param("manufacturerId",""+manufacturer)
-            .param("dealershipId",""+dealership).param("featureIds",""+feature)).andExpect(status().isConflict());
-        mvc.perform(put("/api/cars/"+cars.findAll().get(0).getId()).contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/api/cars").header(HttpHeaders.AUTHORIZATION, AUTH)
+                .contentType(MediaType.APPLICATION_JSON).content(payload("X"))).andExpect(status().isConflict());
+        mvc.perform(put("/api/cars/"+cars.findAll().get(0).getId()).header(HttpHeaders.AUTHORIZATION, AUTH)
+            .contentType(MediaType.APPLICATION_JSON)
             .content(payload("X").replace("\"manufacturerId\":"+manufacturer,"\"manufacturerId\":999999")))
             .andExpect(status().isNotFound());
     }
@@ -135,29 +209,32 @@ class CarShopApiTests {
         byte[] image=png(); String body=createCar("1HGCM82633A004352",image);
         Number id=JsonPath.read(body,"$.id"); String filename=JsonPath.read(body,"$.photoPath");
         assertArrayEquals(image,Files.readAllBytes(UPLOADS.resolve(filename)));
-        mvc.perform(get("/api/cars/"+id+"/photo")).andExpect(status().isOk()).andExpect(content().bytes(image));
-        mvc.perform(multipart("/api/cars/"+id+"/photo").file(new MockMultipartFile("photo","new.png","image/png",image))
-            .with(req -> { req.setMethod("PUT");return req; })).andExpect(status().isOk());
+        mvc.perform(get("/api/cars/"+id+"/photo")).andExpect(status().isOk())
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+            .andExpect(content().json(photoJson("image/png", image)));
+        mvc.perform(put("/api/cars/"+id+"/photo").header(HttpHeaders.AUTHORIZATION, AUTH)
+                .contentType(MediaType.APPLICATION_JSON).content(photoJson("image/png", image)))
+            .andExpect(status().isOk());
         assertFalse(Files.exists(UPLOADS.resolve(filename)));
-        mvc.perform(delete("/api/cars/"+id)).andExpect(status().isNoContent());
+        mvc.perform(delete("/api/cars/"+id).header(HttpHeaders.AUTHORIZATION, AUTH)).andExpect(status().isNoContent());
         try(var files=Files.list(UPLOADS)) { assertEquals(0,files.count()); }
     }
     @Test void invalidPhotoLeavesNoDatabaseRowOrFile() throws Exception {
-        mvc.perform(multipart("/api/cars").file(new MockMultipartFile("photo","fake.png","image/png","not an image".getBytes()))
-            .param("model","Camry").param("vin","1HGCM82633A004352").param("modelYear","2024").param("price","24000")
-            .param("manufacturerId",""+manufacturer).param("dealershipId",""+dealership).param("featureIds",""+feature))
+        mvc.perform(post("/api/cars").header(HttpHeaders.AUTHORIZATION, AUTH).contentType(MediaType.APPLICATION_JSON)
+                .content(withPhoto(payload("Camry"), "image/png", "not an image".getBytes(StandardCharsets.UTF_8))))
             .andExpect(status().isBadRequest());
         assertEquals(0,cars.count());
         try(var files=Files.list(UPLOADS)) { assertEquals(0,files.count()); }
         String body=createCar("1HGCM82633A004352",null);Number id=JsonPath.read(body,"$.id");
-        mvc.perform(multipart("/api/cars/"+id+"/photo").file(new MockMultipartFile("photo","fake.jpg","image/jpeg",png()))
-            .with(req -> { req.setMethod("PUT"); return req; })).andExpect(status().isBadRequest());
+        mvc.perform(put("/api/cars/"+id+"/photo").header(HttpHeaders.AUTHORIZATION, AUTH)
+                .contentType(MediaType.APPLICATION_JSON).content(photoJson("image/jpeg", png())))
+            .andExpect(status().isBadRequest());
         mvc.perform(get("/api/cars/"+id+"/photo")).andExpect(status().isNotFound());
     }
     @Test void referenceUpdatesSearchAndGet() throws Exception {
         for(String path:new String[]{"manufacturers/"+manufacturer,"features/"+feature,"dealerships/"+dealership}) {
             mvc.perform(get("/api/"+path)).andExpect(status().isOk());
-            mvc.perform(put("/api/"+path).contentType(MediaType.APPLICATION_JSON)
+            mvc.perform(put("/api/"+path).header(HttpHeaders.AUTHORIZATION, AUTH).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"name\":\"Updated\",\"description\":\"Updated description\",\"email\":\"new@example.com\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Updated"));
             String collection=path.substring(0,path.indexOf('/'));
@@ -214,7 +291,7 @@ class CarShopApiTests {
     @Test void failedCreationRollsBackDatabaseAndRemovesValidStoredPhoto() throws Exception {
         byte[] image = png();
         assertThrows(DataIntegrityViolationException.class, () -> transactions.executeWithoutResult(status -> {
-            var created = carService.create(validRequest(), new MockMultipartFile("photo", "car.png", "image/png", image));
+            var created = carService.create(validRequest(), new PhotoPayload("image/png", image));
             assertTrue(Files.isRegularFile(UPLOADS.resolve(created.photoPath())));
             assertEquals(1, cars.count());
             forceDatabaseFailure();
@@ -224,10 +301,10 @@ class CarShopApiTests {
     }
     @Test void rolledBackReplacementPreservesOriginalPhotoAndRemovesReplacement() throws Exception {
         byte[] original = png();
-        var created = carService.create(validRequest(), new MockMultipartFile("photo", "old.png", "image/png", original));
+        var created = carService.create(validRequest(), new PhotoPayload("image/png", original));
         Path oldPath = UPLOADS.resolve(created.photoPath());
         assertThrows(DataIntegrityViolationException.class, () -> transactions.executeWithoutResult(status -> {
-            var updated = carService.updatePhoto(created.id(), new MockMultipartFile("photo", "new.png", "image/png", original));
+            var updated = carService.updatePhoto(created.id(), new PhotoPayload("image/png", original));
             assertNotEquals(created.photoPath(), updated.photoPath());
             assertTrue(Files.isRegularFile(UPLOADS.resolve(updated.photoPath())));
             assertTrue(Files.isRegularFile(oldPath));

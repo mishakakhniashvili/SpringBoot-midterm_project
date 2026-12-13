@@ -14,7 +14,7 @@ public class Feature {
     @Column(nullable = false, unique = true, length = 80)
     private String name;
     // H2 computes this key for every insert/update, including concurrent SQL writes.
-    @Column(name = "normalized_name", nullable = false, unique = true,
+    @Column(name = "normalized_name", length = 240, nullable = false, unique = true,
             insertable = false, updatable = false,
             columnDefinition = "varchar(240) generated always as (lower(trim(name)))")
     @Getter(AccessLevel.NONE)
