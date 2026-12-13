@@ -1,17 +1,23 @@
 package com.example.carshop.controller;
 
+import com.example.carshop.dto.ApiError;
 import com.example.carshop.dto.CarCreateRequest;
 import com.example.carshop.dto.CarRequest;
 import com.example.carshop.dto.CarResponse;
 import com.example.carshop.dto.PhotoPayload;
 import com.example.carshop.service.CarService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.headers.Header;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -49,6 +55,11 @@ public class CarController {
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     @SecurityRequirement(name = BASIC_AUTH)
+    @ApiResponse(responseCode = "201", description = "Car created", useReturnTypeSchema = true,
+        headers = @Header(name = HttpHeaders.LOCATION, description = "Path to the new car",
+            schema = @Schema(type = "string", format = "uri-reference")))
+    @ApiResponse(responseCode = "500", description = "Photo storage failed",
+        content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = ApiError.class)))
     public ResponseEntity<CarResponse> create(@Valid @RequestBody CarCreateRequest request) {
         var result = service.create(request, request.getPhoto());
         return ResponseEntity.created(URI.create("/api/cars/" + result.id())).body(result);
@@ -63,6 +74,9 @@ public class CarController {
     @PutMapping(value = "/{id}/photo", consumes = MediaType.APPLICATION_JSON_VALUE)
     @Operation(summary = "Replace a car's photo")
     @SecurityRequirement(name = BASIC_AUTH)
+    @ApiResponse(responseCode = "200", description = "Photo replaced", useReturnTypeSchema = true)
+    @ApiResponse(responseCode = "500", description = "Photo storage failed",
+        content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = ApiError.class)))
     public CarResponse replacePhoto(@PathVariable Long id, @Valid @RequestBody PhotoPayload photo) {
         return service.updatePhoto(id, photo);
     }

@@ -20,7 +20,10 @@ import org.junit.jupiter.api.*;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.context.*;
+import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
@@ -144,7 +147,12 @@ class CarShopApiTests {
             .andExpect(jsonPath("$.paths['/api/cars'].get.security").doesNotExist())
             .andExpect(jsonPath("$.paths['/api/cars'].post.security[0].basicAuth").isArray())
             .andExpect(jsonPath("$.paths['/api/cars'].post.requestBody.content['application/json']").exists())
-            .andExpect(jsonPath("$.paths['/api/cars'].post.responses['201']").exists());
+            .andExpect(jsonPath("$.paths['/api/cars/{id}/photo'].put.requestBody.content['application/json']").exists())
+            .andExpect(jsonPath("$.paths['/api/cars'].post.responses['201'].headers.Location").exists())
+            .andExpect(jsonPath("$.paths['/api/cars'].post.responses['500'].content['application/json'].schema['$ref']")
+                .value("#/components/schemas/ApiError"))
+            .andExpect(jsonPath("$.paths['/api/cars/{id}/photo'].put.responses['500'].content['application/json'].schema['$ref']")
+                .value("#/components/schemas/ApiError"));
     }
 
     @Test void invalidHttpRequestsReturnStructuredJsonErrors() throws Exception {
@@ -208,6 +216,7 @@ class CarShopApiTests {
     @Test void uploadsAreStoredReplacedAndDeleted() throws Exception {
         byte[] image=png(); String body=createCar("1HGCM82633A004352",image);
         Number id=JsonPath.read(body,"$.id"); String filename=JsonPath.read(body,"$.photoPath");
+        assertEquals(filename, cars.findById(id.longValue()).orElseThrow().getPhotoPath());
         assertArrayEquals(image,Files.readAllBytes(UPLOADS.resolve(filename)));
         mvc.perform(get("/api/cars/"+id+"/photo")).andExpect(status().isOk())
             .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
@@ -219,10 +228,57 @@ class CarShopApiTests {
         mvc.perform(delete("/api/cars/"+id).header(HttpHeaders.AUTHORIZATION, AUTH)).andExpect(status().isNoContent());
         try(var files=Files.list(UPLOADS)) { assertEquals(0,files.count()); }
     }
+
+    @Test void unavailableStorageReturnsJson500AndDoesNotCreateCar() throws Exception {
+        String request = withPhoto(payload("Camry"), "image/png", png());
+        requestWithUnavailableUploads(post("/api/cars").header(HttpHeaders.AUTHORIZATION, AUTH)
+                .contentType(MediaType.APPLICATION_JSON).content(request))
+            .andExpect(status().isInternalServerError())
+            .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+            .andExpect(content().json("""
+                {"status":500,"message":"Photo storage failed"}
+                """, JsonCompareMode.STRICT));
+
+        assertEquals(0, cars.count());
+        assertTrue(storedFiles().isEmpty());
+    }
+
+    @Test void failedPhotoWriteDuringReplacementPreservesOriginalPhoto() throws Exception {
+        byte[] original = png();
+        var created = carService.create(validRequest(), new PhotoPayload("image/png", original));
+        Path originalFile = UPLOADS.resolve(created.photoPath());
+
+        requestWithUnavailableUploads(put("/api/cars/" + created.id() + "/photo")
+                .header(HttpHeaders.AUTHORIZATION, AUTH).contentType(MediaType.APPLICATION_JSON)
+                .content(photoJson("image/png", original)))
+            .andExpect(status().isInternalServerError())
+            .andExpect(jsonPath("$.message").value("Photo storage failed"));
+
+        assertEquals(created.photoPath(), carService.get(created.id()).photoPath());
+        assertEquals(List.of(originalFile), storedFiles());
+        assertArrayEquals(original, Files.readAllBytes(originalFile));
+    }
+
+    private ResultActions requestWithUnavailableUploads(MockHttpServletRequestBuilder request) throws Exception {
+        Path offline = UPLOADS.resolveSibling(UPLOADS.getFileName() + "-offline");
+        Files.move(UPLOADS, offline);
+        try {
+            var result = mvc.perform(request);
+            assertFalse(Files.exists(UPLOADS));
+            return result;
+        } finally {
+            Files.move(offline, UPLOADS);
+        }
+    }
+
     @Test void invalidPhotoLeavesNoDatabaseRowOrFile() throws Exception {
         mvc.perform(post("/api/cars").header(HttpHeaders.AUTHORIZATION, AUTH).contentType(MediaType.APPLICATION_JSON)
                 .content(withPhoto(payload("Camry"), "image/png", "not an image".getBytes(StandardCharsets.UTF_8))))
             .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/cars").header(HttpHeaders.AUTHORIZATION, AUTH).contentType(MediaType.APPLICATION_JSON)
+                .content(withPhoto(payload("Camry"), "image/png", Arrays.copyOf(png(), 12))))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.message").value("Could not read photo"));
         assertEquals(0,cars.count());
         try(var files=Files.list(UPLOADS)) { assertEquals(0,files.count()); }
         String body=createCar("1HGCM82633A004352",null);Number id=JsonPath.read(body,"$.id");

@@ -2,26 +2,42 @@
 
 A Spring Boot backend for managing cars, manufacturers, features, dealerships, and car photos. It follows the supplied Library Catalog reference's Maven, Java 17, H2, and package structure, with a new car shop implementation.
 
+## Assignment versions
+
+- [Midterm revision](https://github.com/mishakakhniashvili/SpringBoot-midterm_project/tree/62b229a5101ba0bf04c92530b85caa80c6f7ed28) uses an HTML multipart form and `MultipartFile`. It stores photo files locally and saves their filenames in the database. It includes validated CRUD, filtering, and pagination.
+- [Audited REST assignment revision](https://github.com/mishakakhniashvili/SpringBoot-midterm_project/tree/160d79ba163400c7e8f16f659f5ef408e2ad0e07) adds database-backed HTTP Basic with BCrypt, structured JSON errors, and Swagger authorization. Photo transport uses JSON with Base64-encoded data.
+
 ## Run
 
-Install JDK 17 or newer. In PowerShell, run this from the project directory to create an editor on first startup. Enter a password up to 72 UTF-8 bytes when prompted.
+Install JDK 17 or newer. The Maven wrapper downloads Maven on its first run. On a fresh database, create an editor before testing protected operations. From the project directory, run the command for your shell and choose a nonblank password of at most 72 UTF-8 bytes.
+
+**Windows PowerShell**
 
 ```powershell
-$env:APP_BOOTSTRAP_USERNAME = 'editor'
-$bootstrapPassword = Read-Host 'Choose an editor password' -AsSecureString
-$env:APP_BOOTSTRAP_PASSWORD = [System.Net.NetworkCredential]::new('', $bootstrapPassword).Password
 try {
+    $bootstrapPassword = Read-Host 'Choose an editor password' -AsSecureString
+    $env:APP_BOOTSTRAP_USERNAME = 'editor'
+    $env:APP_BOOTSTRAP_PASSWORD = [System.Net.NetworkCredential]::new('', $bootstrapPassword).Password
     .\mvnw.cmd spring-boot:run
 } finally {
-    Remove-Item Env:APP_BOOTSTRAP_PASSWORD
+    Remove-Item Env:APP_BOOTSTRAP_PASSWORD, Env:APP_BOOTSTRAP_USERNAME -ErrorAction SilentlyContinue
 }
+```
+
+**Bash on macOS or Linux**
+
+```bash
+(
+    IFS= read -rsp 'Choose an editor password: ' APP_BOOTSTRAP_PASSWORD || exit 1
+    printf '\n'
+    export APP_BOOTSTRAP_USERNAME=editor APP_BOOTSTRAP_PASSWORD
+    sh mvnw spring-boot:run
+)
 ```
 
 Open [the browser demo](http://localhost:8080/) and sign in to edit. Create a manufacturer, a feature, and a dealership, then add a car. Browse and filter the catalog without signing in.
 
 Open [Swagger UI](http://localhost:8080/swagger-ui.html) and select **Authorize** to test writes or `GET /api/profile` using the same username and password. The [OpenAPI JSON](http://localhost:8080/v3/api-docs) is public.
-
-On macOS/Linux launch with `sh mvnw spring-boot:run`. The Maven wrapper downloads Maven on its first run.
 
 In IntelliJ IDEA, open `pom.xml` as a Maven project, select JDK 17 or newer, and run `CarShopApplication`. Set `APP_BOOTSTRAP_USERNAME` and `APP_BOOTSTRAP_PASSWORD` in the run configuration for initial account creation.
 
@@ -63,7 +79,7 @@ src/test/java/com/example/carshop/
 
 Spring components use role annotations and constructor injection. Controllers and services use Lombok `@RequiredArgsConstructor` for final dependencies. Entities and the mutable car request use `@Getter`, `@Setter`, and `@NoArgsConstructor`; records already provide their own accessors. Entity relationships are excluded from generated equality, hashing, and string methods by using only these focused annotations. Database-generated normalized-name fields do not expose accessors. Entities use `@Entity`; DTOs and ordinary helper classes are not Spring beans.
 
-Lombok is a compile-time dependency managed by Spring Boot. Maven explicitly configures its annotation processor and excludes it from the executable JAR. After pulling this change in IntelliJ, reload the Maven project. Annotation processing should be enabled under Settings ? Build, Execution, Deployment ? Compiler ? Annotation Processors. Custom constructors that normalize paths or create the upload directory remain explicit.
+Lombok is a compile-time dependency managed by Spring Boot. Maven explicitly configures its annotation processor and excludes it from the executable JAR. After pulling this change in IntelliJ, reload the Maven project. Enable annotation processing under **Settings → Build, Execution, Deployment → Compiler → Annotation Processors**. Custom constructors that normalize paths or create the upload directory remain explicit.
 
 ## Data model
 
@@ -81,7 +97,7 @@ Car list queries fetch only the to-one manufacturer/dealership relationships wit
 
 ## API
 
-All API bodies use `application/json`. Catalog reads are public. `POST`, `PUT`, `DELETE`, and `GET /api/profile` require HTTP Basic credentials.
+The API base URL is `http://localhost:8080/api`. Paths in the table are relative to that URL. All API bodies use `application/json`. Catalog reads are public. `POST`, `PUT`, `DELETE`, and `GET /api/profile` require HTTP Basic credentials.
 
 | Resource | Operations |
 | --- | --- |
@@ -92,7 +108,7 @@ All API bodies use `application/json`. Catalog reads are public. `POST`, `PUT`, 
 | `/cars/{id}/photo` | GET or PUT a photo using `contentType` and `data` |
 | `/profile` | GET the authenticated username and authorities |
 
-Creates return 201 with a `Location` header. Deletes return 204. Errors contain numeric `status` and a `message`. Validation errors return 400 and include an `errors` map keyed by field. Missing or invalid credentials return 401, missing records return 404, conflicts return 409, and unsupported request formats return 415.
+Creates return 201 with a `Location` header. Deletes return 204. Errors contain numeric `status` and a `message`. Field validation errors return 400 and include an `errors` map keyed by field. Malformed image data also returns 400. Missing or invalid credentials return 401, missing records return 404, conflicts return 409, and unsupported request formats return 415. A filesystem failure while saving a photo returns 500 with `Photo storage failed`.
 
 Manufacturer/feature JSON: `name` (required, max 80), `description` (optional, max 500). Dealership JSON additionally requires `email` (max 120).
 
