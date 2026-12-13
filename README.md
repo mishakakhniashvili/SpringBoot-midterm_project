@@ -5,7 +5,7 @@ A Spring Boot backend for managing cars, manufacturers, features, dealerships, a
 ## Assignment versions
 
 - [Midterm revision](https://github.com/mishakakhniashvili/SpringBoot-midterm_project/tree/62b229a5101ba0bf04c92530b85caa80c6f7ed28) uses an HTML multipart form and `MultipartFile`. It stores photo files locally and saves their filenames in the database. It includes validated CRUD, filtering, and pagination.
-- [Audited REST assignment revision](https://github.com/mishakakhniashvili/SpringBoot-midterm_project/tree/160d79ba163400c7e8f16f659f5ef408e2ad0e07) adds database-backed HTTP Basic with BCrypt, structured JSON errors, and Swagger authorization. Photo transport uses JSON with Base64-encoded data.
+- [REST assignment revision](https://github.com/mishakakhniashvili/SpringBoot-midterm_project/tree/452981e388d614b855395e4c4d8402914cd42b4a) adds database-backed HTTP Basic with BCrypt, structured JSON errors, and Swagger authorization. Photo transport uses JSON with Base64-encoded data. This revision includes the photo storage error fix.
 
 ## Run
 
